@@ -25,6 +25,8 @@ export default function POS({ session }) {
   const [inv, setInv] = useState(null);
   const [ticket, setTicket] = useState([]);
   const [modalProd, setModalProd] = useState(null);
+  const [editIdx, setEditIdx] = useState(null);       // renglón del ticket que se está editando (producto de catálogo)
+  const [libreEditIdx, setLibreEditIdx] = useState(null); // renglón del ticket que se está editando (venta libre)
   const [qtyVal, setQtyVal] = useState('');
   const [precioVal, setPrecioVal] = useState('');
   const [modoCantidad, setModoCantidad] = useState('cantidad'); // 'cantidad' | 'importe'
@@ -104,11 +106,38 @@ export default function POS({ session }) {
   }
 
   function abrirModal(p) {
+    setEditIdx(null);
     setModalProd(p);
     setQtyVal('');
     setImporteVal('');
     setModoCantidad('cantidad');
     setPrecioVal(String(p.precio_venta));
+  }
+
+  // Editar un renglón del ticket: se abre la misma ventana de cantidad con lo
+  // que ya llevaba. Se puede cambiar la cantidad o el importe; el precio por
+  // unidad se queda fijo (catálogo o mayoreo).
+  function editarLinea(idx) {
+    const t = ticket[idx];
+    if (!t) return;
+    if (t.libre) {
+      setLibreEditIdx(idx);
+      setLibre({ nombre: t.nombre, unidad: t.unidad_medida, precio: String(t.precio_venta), cantidad: String(t.cantidad) });
+      setLibreOpen(true);
+      return;
+    }
+    const prod = (inv?.inventario || []).find((x) => x.producto_id === t.producto_id);
+    if (!prod) { showToast('Este producto ya no está disponible en la tienda', true); return; }
+    // Si el precio del renglón ya no coincide con el de catálogo ni con el de
+    // mayoreo (cambió después de agregarlo), se usa el vigente del catálogo.
+    const vigente = Number(t.precio_venta) === Number(prod.precio_venta) ||
+      (prod.precio_mayoreo && Number(t.precio_venta) === Number(prod.precio_mayoreo));
+    setEditIdx(idx);
+    setModalProd(prod);
+    setQtyVal(fmtCant(t.cantidad));
+    setImporteVal('');
+    setModoCantidad('cantidad');
+    setPrecioVal(String(vigente ? t.precio_venta : prod.precio_venta));
   }
 
   // Cantidad efectiva: si está en modo "importe", se calcula desde el $ escrito.
@@ -127,7 +156,7 @@ export default function POS({ session }) {
   // "Por cantidad" y "Por importe" mientras el campo está vacío (si ya hay
   // un número escrito, las flechas se quedan para mover el cursor).
   function teclasModalCantidad(e) {
-    if (e.key === 'Enter') { e.preventDefault(); agregar(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) agregar(); return; }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (e.currentTarget.value === '') {
         e.preventDefault();
@@ -137,26 +166,35 @@ export default function POS({ session }) {
   }
 
   function agregar() {
-    const cant = modoCantidad === 'importe' ? cantidadEfectiva : parseFloat(qtyVal);
+    const editando = editIdx !== null && ticket[editIdx] ? ticket[editIdx] : null;
+    let cant = modoCantidad === 'importe' ? cantidadEfectiva : parseFloat(qtyVal);
+    // Si al editar no se tocó la cantidad, se conserva exacta (sin redondeos).
+    if (editando && modoCantidad === 'cantidad' && qtyVal === fmtCant(editando.cantidad)) cant = editando.cantidad;
     const precio = parseFloat(precioVal);
     if (!cant || cant <= 0) { showToast('Cantidad inválida', true); return; }
     if (!precio || precio <= 0) { showToast('Precio inválido', true); return; }
-    const yaEnTicket = ticket.filter((t) => t.producto_id === modalProd.producto_id).reduce((a, t) => a + t.cantidad, 0);
+    // Existencia: se suma lo que ya hay en el ticket, sin contar el renglón que se está editando.
+    const yaEnTicket = ticket
+      .filter((t, i) => t.producto_id === modalProd.producto_id && i !== editIdx)
+      .reduce((a, t) => a + t.cantidad, 0);
     if (cant + yaEnTicket > Number(modalProd.stock_actual)) {
       showToast(`Solo hay ${modalProd.stock_actual} ${modalProd.unidad_medida} disponibles`, true);
       return;
     }
-    setTicket([
-      ...ticket,
-      {
-        producto_id: modalProd.producto_id,
-        nombre: modalProd.nombre,
-        unidad_medida: modalProd.unidad_medida,
-        precio_venta: precio,
-        precioOriginal: modalProd.precio_venta,
-        cantidad: cant,
-      },
-    ]);
+    const linea = {
+      producto_id: modalProd.producto_id,
+      nombre: modalProd.nombre,
+      unidad_medida: modalProd.unidad_medida,
+      precio_venta: precio,
+      precioOriginal: modalProd.precio_venta,
+      cantidad: cant,
+    };
+    if (editando) {
+      setTicket(ticket.map((t, i) => (i === editIdx ? linea : t)));
+      setModalProd(null);
+      return;
+    }
+    setTicket([...ticket, linea]);
     setModalProd(null);
     setBusqueda('');
   }
@@ -169,10 +207,12 @@ export default function POS({ session }) {
       showToast('Completa nombre, cantidad y precio', true);
       return;
     }
-    setTicket([
-      ...ticket,
-      { libre: true, nombre: libre.nombre, unidad_medida: libre.unidad, precio_venta: precio, cantidad: cant },
-    ]);
+    const linea = { libre: true, nombre: libre.nombre, unidad_medida: libre.unidad, precio_venta: precio, cantidad: cant };
+    if (libreEditIdx !== null && ticket[libreEditIdx]) {
+      setTicket(ticket.map((t, i) => (i === libreEditIdx ? linea : t)));
+    } else {
+      setTicket([...ticket, linea]);
+    }
     setLibre({ nombre: '', unidad: 'pza', precio: '', cantidad: '' });
     setLibreOpen(false);
   }
@@ -180,6 +220,15 @@ export default function POS({ session }) {
   function quitar(idx) {
     setTicket(ticket.filter((_, i) => i !== idx));
   }
+
+  // Las ventanas dejan de estar en modo "editar" al cerrarse (Esc, Cancelar o clic fuera).
+  useEffect(() => { if (!modalProd) setEditIdx(null); }, [modalProd]);
+  useEffect(() => {
+    if (libreOpen) return;
+    // Al cerrar la edición de una venta libre sin guardar, el formulario queda limpio.
+    if (libreEditIdx !== null) setLibre({ nombre: '', unidad: 'pza', precio: '', cantidad: '' });
+    setLibreEditIdx(null);
+  }, [libreOpen]);
 
   const total = ticket.reduce((s, t) => s + Number(t.precio_venta) * t.cantidad, 0);
 
@@ -465,6 +514,30 @@ export default function POS({ session }) {
     if (el) { el.focus(); el.select(); }
   }
 
+  // Flechas en el tablero: ← → van al producto de al lado; ↑ ↓ suben o bajan
+  // un renglón completo (a la tarjeta que queda justo arriba o abajo). Se usa la
+  // posición real de cada tarjeta, así funciona con cualquier tamaño de pantalla
+  // y se saltan los productos sin existencia.
+  function moverSeleccion(tecla) {
+    const ultimo = Math.max(seleccionables.length - 1, 0);
+    if (tecla === 'ArrowRight') { setSeleccion(Math.min(seleccionActual + 1, ultimo)); return; }
+    if (tecla === 'ArrowLeft') { setSeleccion(Math.max(seleccionActual - 1, 0)); return; }
+    const tarjetas = Array.from(document.querySelectorAll('.pos-card-v2[data-sel]')).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { i: Number(el.getAttribute('data-sel')), top: r.top, cx: r.left + r.width / 2 };
+    });
+    const actual = tarjetas.find((t) => t.i === seleccionActual);
+    if (!actual) return;
+    const abajo = tecla === 'ArrowDown';
+    const candidatas = tarjetas.filter((t) => (abajo ? t.top > actual.top + 4 : t.top < actual.top - 4));
+    if (candidatas.length === 0) return; // ya está en el primer o último renglón
+    // Renglón más cercano en esa dirección y, dentro de él, la tarjeta más alineada en horizontal.
+    const topObjetivo = abajo ? Math.min(...candidatas.map((t) => t.top)) : Math.max(...candidatas.map((t) => t.top));
+    const renglon = candidatas.filter((t) => Math.abs(t.top - topObjetivo) <= 4);
+    renglon.sort((a, b) => Math.abs(a.cx - actual.cx) - Math.abs(b.cx - actual.cx));
+    setSeleccion(renglon[0].i);
+  }
+
   // Al elegir otro producto con las flechas, la tarjeta resaltada se mantiene a la vista.
   useEffect(() => { setSeleccion(0); }, [busqueda, categoriaActiva]);
   useEffect(() => {
@@ -495,6 +568,13 @@ export default function POS({ session }) {
     function onKey(e) {
       const k = e.key;
       if (k === 'F2' && caja?.abierta && !algunModal) { e.preventDefault(); enfocarBuscador(); return; }
+      // F3: pasa al ticket (empieza por el último producto) para editarlo con Enter.
+      if (k === 'F3' && caja?.abierta && !algunModal && ticket.length > 0) {
+        e.preventDefault();
+        const fila = document.querySelector(`[data-linea="${ticket.length - 1}"]`);
+        if (fila) fila.focus();
+        return;
+      }
 
       if (cobroOpen) {
         if (k === 'Escape') { e.preventDefault(); if (!cobrandoRef.current) setCobroOpen(false); return; }
@@ -651,12 +731,9 @@ export default function POS({ session }) {
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
                     e.preventDefault();
-                    setSeleccion(Math.min(seleccionActual + 1, Math.max(seleccionables.length - 1, 0)));
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setSeleccion(Math.max(seleccionActual - 1, 0));
+                    moverSeleccion(e.key);
                   } else if (e.key === 'Enter') {
                     e.preventDefault();
                     if (productoSeleccionado) abrirModal(productoSeleccionado);
@@ -665,10 +742,11 @@ export default function POS({ session }) {
               />
             </div>
             <div className="atajos-bar">
-              <span><kbd>↑</kbd><kbd>↓</kbd> elegir</span>
+              <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> elegir</span>
               <span><kbd>Enter</kbd> agregar</span>
               <span><kbd>Esc</kbd> cobrar</span>
               <span><kbd>F2</kbd> buscar</span>
+              <span><kbd>F3</kbd> editar ticket</span>
             </div>
 
             {hayBusqueda && categorias.length > 1 && (
@@ -692,9 +770,11 @@ export default function POS({ session }) {
               ) : (
                 inventarioFiltrado.map((p) => {
                   const sinStock = Number(p.stock_actual) <= 0;
+                  const idxSel = sinStock ? -1 : seleccionables.indexOf(p);
                   const bajo = Number(p.stock_minimo) > 0 && Number(p.stock_actual) <= Number(p.stock_minimo);
                   return (
                     <div key={p.producto_id}
+                      data-sel={idxSel >= 0 ? idxSel : undefined}
                       className={`pos-card-v2 ${sinStock ? 'disabled' : ''} ${productoSeleccionado && productoSeleccionado.producto_id === p.producto_id ? 'sel' : ''}`}
                       onClick={() => !sinStock && abrirModal(p)}>
                       <div className="cat-tag">{p.categoria || p.sku_codigo || '—'}</div>
@@ -727,14 +807,32 @@ export default function POS({ session }) {
                 <p className="empty-ticket">Busca un producto y presiona Enter para agregarlo</p>
               ) : (
                 ticket.map((t, idx) => (
-                  <div className="ticket-row-v2" key={idx}>
+                  <div
+                    className="ticket-row-v2 editable"
+                    key={idx}
+                    data-linea={idx}
+                    tabIndex={0}
+                    role="button"
+                    title="Clic para editar la cantidad o el importe"
+                    onClick={() => editarLinea(idx)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) editarLinea(idx); }
+                      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        const sig = document.querySelector(`[data-linea="${idx + (e.key === 'ArrowDown' ? 1 : -1)}"]`);
+                        if (sig) sig.focus();
+                      }
+                    }}
+                  >
                     <div>
                       <div className="n">{t.nombre}{t.libre ? ' (libre)' : ''}</div>
                       <div className="q">{fmtCant(t.cantidad)} {t.unidad_medida} × ${Number(t.precio_venta).toFixed(2)}</div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="amt">${(t.cantidad * t.precio_venta).toFixed(2)}</span>
-                      <button className="btn small secondary" onClick={() => quitar(idx)}>✕</button>
+                      <button className="btn small secondary" title="Quitar" tabIndex={-1}
+                        onClick={(e) => { e.stopPropagation(); quitar(idx); }}>✕</button>
                     </div>
                   </div>
                 ))
@@ -769,6 +867,11 @@ export default function POS({ session }) {
           <div className="qty-modal">
             <h3>{modalProd.nombre}</h3>
             <p className="sub">{modalProd.stock_actual} {modalProd.unidad_medida} disponibles</p>
+            {editIdx !== null && ticket[editIdx] && (
+              <p className="qty-editando">
+                Editando · ahora lleva {fmtCant(ticket[editIdx].cantidad)} {modalProd.unidad_medida} = ${(ticket[editIdx].cantidad * ticket[editIdx].precio_venta).toFixed(2)}
+              </p>
+            )}
 
             <div className="row" style={{ marginBottom: 6 }}>
               <button type="button" tabIndex={-1} className={`btn small ${modoCantidad === 'cantidad' ? '' : 'secondary'}`}
@@ -804,7 +907,13 @@ export default function POS({ session }) {
 
             {mayoreoDisponible && (
               <button type="button" tabIndex={-1} className="btn small secondary full" style={{ marginTop: 10 }}
-                onClick={() => setPrecioVal(String(mayoreoActivo ? modalProd.precio_venta : modalProd.precio_mayoreo))}>
+                onClick={() => {
+                  setPrecioVal(String(mayoreoActivo ? modalProd.precio_venta : modalProd.precio_mayoreo));
+                  // El cursor vuelve al campo: así Enter agrega el producto en vez de
+                  // volver a presionar este botón.
+                  const campo = document.querySelector('.qty-modal input');
+                  if (campo) campo.focus();
+                }}>
                 {mayoreoActivo
                   ? `Quitar mayoreo (volver a $${Number(modalProd.precio_venta).toFixed(2)})`
                   : `Usar precio mayoreo ($${Number(modalProd.precio_mayoreo).toFixed(2)}) — desde ${modalProd.cantidad_mayoreo} ${modalProd.unidad_medida}`}
@@ -813,7 +922,7 @@ export default function POS({ session }) {
 
             <div className="row" style={{ marginTop: 16 }}>
               <button className="btn secondary" onClick={() => setModalProd(null)}>Cancelar</button>
-              <button className="btn" onClick={agregar}>Agregar</button>
+              <button className="btn" onClick={agregar}>{editIdx !== null ? 'Guardar' : 'Agregar'}</button>
             </div>
           </div>
         </div>
@@ -881,7 +990,7 @@ export default function POS({ session }) {
       {libreOpen && (
         <div className="qty-modal-bg" onClick={(e) => { if (e.target === e.currentTarget) setLibreOpen(false); }}>
           <form className="qty-modal" onSubmit={agregarLibre}>
-            <h3>Venta libre</h3>
+            <h3>{libreEditIdx !== null ? 'Editar venta libre' : 'Venta libre'}</h3>
             <p className="sub">Para algo que no está en el catálogo</p>
             <label>Nombre</label>
             <input required value={libre.nombre} onChange={(e) => setLibre({ ...libre, nombre: e.target.value })} style={{ marginBottom: 12 }} />
@@ -897,7 +1006,7 @@ export default function POS({ session }) {
               onChange={(e) => setLibre({ ...libre, precio: e.target.value })} />
             <div className="row" style={{ marginTop: 16 }}>
               <button className="btn secondary" type="button" onClick={() => setLibreOpen(false)}>Cancelar</button>
-              <button className="btn" type="submit">Agregar</button>
+              <button className="btn" type="submit">{libreEditIdx !== null ? 'Guardar' : 'Agregar'}</button>
             </div>
           </form>
         </div>

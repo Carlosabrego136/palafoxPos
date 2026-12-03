@@ -588,3 +588,8 @@ button.btn.secondary:hover{ background:var(--danger-soft); color:var(--danger); 
 .qty-hint kbd{ display:inline-block; min-width:20px; padding:1px 6px; border:1px solid var(--border); border-bottom-width:2px; border-radius:5px; font-size:11.5px; background:var(--surface); }
 .qty-precio{ display:flex; justify-content:space-between; align-items:baseline; padding:10px 12px; border-radius:10px; background:var(--bg, rgba(0,0,0,0.04)); font-size:13.5px; color:var(--text-muted); }
 .qty-precio strong{ color:var(--text); font-size:16px; }
+
+/* Ticket: los renglones se pueden editar con clic o con el teclado (F3) */
+.ticket-row-v2.editable{ cursor:pointer; }
+.ticket-row-v2.editable:focus-visible{ outline:2px solid var(--sky-deep, #3b6fb6); outline-offset:-2px; background:var(--accent-soft); border-radius:8px; }
+.qty-editando{ margin:-4px 0 12px; padding:7px 10px; border-radius:8px; background:var(--accent-soft); font-size:12.5px; color:var(--text-muted); }
