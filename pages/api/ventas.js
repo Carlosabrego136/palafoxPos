@@ -43,6 +43,13 @@ export default async function handler(req, res) {
         }
 
         // --- Producto de catálogo (con posible precio ajustado) ---
+        // Si el producto aún no tiene renglón de inventario en esta tienda, se crea en 0
+        // para que la venta siempre se descuente (el stock puede quedar en negativo).
+        await client.query(
+          `INSERT INTO inventario_sedes (sede_id, producto_id, stock_actual, stock_minimo)
+           VALUES ($1, $2, 0, 0) ON CONFLICT (sede_id, producto_id) DO NOTHING`,
+          [sedeId, item.productoId]
+        );
         const invRes = await client.query(
           'SELECT stock_actual, stock_minimo FROM inventario_sedes WHERE sede_id=$1 AND producto_id=$2 FOR UPDATE',
           [sedeId, item.productoId]
@@ -54,9 +61,9 @@ export default async function handler(req, res) {
         if (prodRes.rows.length === 0) throw new Error('Producto no disponible');
         const nombreProd = prodRes.rows[0].nombre;
 
-        if (stockActual < item.cantidad) {
-          throw new Error(`Stock insuficiente de ${nombreProd}`);
-        }
+        // Ya no se bloquea la venta por falta de existencia: si se vende más de lo
+        // que el sistema tiene, el stock queda en negativo y Cristian lo ve en el
+        // sistema central para reponer o corregir el inventario.
 
         // Los precios ya no se ajustan a mano: solo vale el precio de catálogo
         // o, si el producto lo tiene, el de mayoreo registrado.

@@ -13,10 +13,11 @@ export default async function handler(req, res) {
       const sedeRes = await query('SELECT * FROM sedes WHERE id=$1', [sedeId]);
       if (sedeRes.rows.length === 0) return res.status(404).json({ error: 'Sede no encontrada' });
 
+      // Las existencias NO se envían al punto de venta: solo se ven en el sistema central.
       const { rows } = await query(
         `SELECT p.id AS producto_id, p.sku_codigo, p.nombre, p.unidad_medida, p.precio_venta,
                 p.precio_mayoreo, p.cantidad_mayoreo, p.categoria,
-                i.stock_actual, i.stock_minimo, i.alerta_desde, i.fecha_caducidad
+                i.fecha_caducidad
          FROM inventario_sedes i
          JOIN productos p ON p.id = i.producto_id
          WHERE i.sede_id = $1 AND i.activo = true AND p.activo = true

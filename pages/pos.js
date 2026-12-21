@@ -82,7 +82,7 @@ export default function POS({ session }) {
     cargarEspera();
     cargarCaja();
     setTicket([]);
-    // Se refresca sola cada 10s — si Cristian cambia un precio o el stock
+    // Se refresca sola cada 10s — si Cristian cambia un precio
     // desde el sistema central, aquí se ve reflejado sin recargar la página.
     const t = setInterval(() => { cargarInventario(); cargarCaja(); }, 10000);
     return () => clearInterval(t);
@@ -173,14 +173,6 @@ export default function POS({ session }) {
     const precio = parseFloat(precioVal);
     if (!cant || cant <= 0) { showToast('Cantidad inválida', true); return; }
     if (!precio || precio <= 0) { showToast('Precio inválido', true); return; }
-    // Existencia: se suma lo que ya hay en el ticket, sin contar el renglón que se está editando.
-    const yaEnTicket = ticket
-      .filter((t, i) => t.producto_id === modalProd.producto_id && i !== editIdx)
-      .reduce((a, t) => a + t.cantidad, 0);
-    if (cant + yaEnTicket > Number(modalProd.stock_actual)) {
-      showToast(`Solo hay ${modalProd.stock_actual} ${modalProd.unidad_medida} disponibles`, true);
-      return;
-    }
     const linea = {
       producto_id: modalProd.producto_id,
       nombre: modalProd.nombre,
@@ -362,11 +354,8 @@ export default function POS({ session }) {
       setMetodoPago('efectivo');
       cargarInventario();
       cargarCaja();
-      if (data.alertas?.length) {
-        showToast(`Venta cobrada. ⚠ Bajo mínimo: ${data.alertas.join(', ')}`, true);
-      } else {
-        showToast(`Venta cobrada por $${totalVenta.toFixed(2)}`);
-      }
+      // Los avisos de stock bajo se ven solo en el sistema central, no aquí.
+      showToast(`Venta cobrada por $${totalVenta.toFixed(2)}`);
     } catch (err) {
       showToast('No se pudo cobrar. Revisa la conexión e inténtalo de nuevo.', true);
     } finally {
@@ -488,13 +477,12 @@ export default function POS({ session }) {
     const coincideCategoria = categoriaActiva === 'todas' || p.categoria === categoriaActiva;
     return coincideTexto && coincideCategoria;
   });
-  // Solo se pueden elegir con el teclado los que tienen existencia.
-  const seleccionables = inventarioFiltrado.filter((p) => Number(p.stock_actual) > 0);
+  // Todos los productos se pueden elegir con el teclado (las existencias no se muestran aquí).
+  const seleccionables = inventarioFiltrado;
   const seleccionActual = Math.min(seleccion, Math.max(seleccionables.length - 1, 0));
   const productoSeleccionado = seleccionables[seleccionActual] || null;
 
-  // Notificaciones: stock bajo/agotado + caducidad, calculadas del inventario ya cargado.
-  const notifStock = (inv?.inventario || []).filter((p) => Number(p.stock_minimo) > 0 && Number(p.stock_actual) <= Number(p.stock_minimo));
+  // Notificaciones: solo caducidad. Las alertas de existencia se ven en el sistema central.
   const hoy = new Date();
   const notifCaducidad = (inv?.inventario || []).filter((p) => {
     if (!p.fecha_caducidad) return false;
@@ -502,7 +490,7 @@ export default function POS({ session }) {
     const dias = Math.round((new Date(soloFecha + 'T00:00:00') - hoy) / 86400000);
     return dias <= 15;
   });
-  const totalNotificaciones = notifStock.length + notifCaducidad.length;
+  const totalNotificaciones = notifCaducidad.length;
 
   const totalRedondeado = Math.round(total * 100) / 100;
   const pagoNumVista = pagoCon === '' ? totalRedondeado : parseFloat(pagoCon);
@@ -516,8 +504,7 @@ export default function POS({ session }) {
 
   // Flechas en el tablero: ← → van al producto de al lado; ↑ ↓ suben o bajan
   // un renglón completo (a la tarjeta que queda justo arriba o abajo). Se usa la
-  // posición real de cada tarjeta, así funciona con cualquier tamaño de pantalla
-  // y se saltan los productos sin existencia.
+  // posición real de cada tarjeta, así funciona con cualquier tamaño de pantalla.
   function moverSeleccion(tecla) {
     const ultimo = Math.max(seleccionables.length - 1, 0);
     if (tecla === 'ArrowRight') { setSeleccion(Math.min(seleccionActual + 1, ultimo)); return; }
@@ -660,17 +647,6 @@ export default function POS({ session }) {
                 <p className="sub" style={{ padding: '14px 16px' }}>Todo tranquilo por aquí. ✓</p>
               ) : (
                 <>
-                  {notifStock.map((p) => (
-                    <div className="notif-item" key={`s-${p.producto_id}`}>
-                      <span className="notif-dot low" />
-                      <div>
-                        <div className="notif-title">{p.nombre}</div>
-                        <div className="notif-sub">
-                          {Number(p.stock_actual) <= 0 ? 'Se agotó' : `Quedan ${p.stock_actual} ${p.unidad_medida}`} — mínimo {p.stock_minimo} {p.unidad_medida}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
                   {notifCaducidad.map((p) => {
                     const soloFecha = String(p.fecha_caducidad).slice(0, 10);
                     const dias = Math.round((new Date(soloFecha + 'T00:00:00') - hoy) / 86400000);
@@ -769,14 +745,12 @@ export default function POS({ session }) {
                 <p className="empty-state">Nada coincide con esa búsqueda.</p>
               ) : (
                 inventarioFiltrado.map((p) => {
-                  const sinStock = Number(p.stock_actual) <= 0;
-                  const idxSel = sinStock ? -1 : seleccionables.indexOf(p);
-                  const bajo = Number(p.stock_minimo) > 0 && Number(p.stock_actual) <= Number(p.stock_minimo);
+                  const idxSel = seleccionables.indexOf(p);
                   return (
                     <div key={p.producto_id}
                       data-sel={idxSel >= 0 ? idxSel : undefined}
-                      className={`pos-card-v2 ${sinStock ? 'disabled' : ''} ${productoSeleccionado && productoSeleccionado.producto_id === p.producto_id ? 'sel' : ''}`}
-                      onClick={() => !sinStock && abrirModal(p)}>
+                      className={`pos-card-v2 ${productoSeleccionado && productoSeleccionado.producto_id === p.producto_id ? 'sel' : ''}`}
+                      onClick={() => abrirModal(p)}>
                       <div className="cat-tag">{p.categoria || p.sku_codigo || '—'}</div>
                       <div className="nm">{p.nombre}</div>
                       <div className="price-block">
@@ -784,11 +758,6 @@ export default function POS({ session }) {
                         {p.precio_mayoreo && (
                           <div className="mayoreo-tag">Mayoreo ${Number(p.precio_mayoreo).toFixed(2)} desde {p.cantidad_mayoreo}</div>
                         )}
-                        <div className="stock-row">
-                          <span className={`stock-pill ${bajo ? 'low' : ''}`}>
-                            {p.stock_actual} {p.unidad_medida}
-                          </span>
-                        </div>
                       </div>
                     </div>
                   );
@@ -866,7 +835,7 @@ export default function POS({ session }) {
         <div className="qty-modal-bg" onClick={(e) => { if (e.target === e.currentTarget) setModalProd(null); }}>
           <div className="qty-modal">
             <h3>{modalProd.nombre}</h3>
-            <p className="sub">{modalProd.stock_actual} {modalProd.unidad_medida} disponibles</p>
+            <p className="sub">{modalProd.categoria || modalProd.sku_codigo || ''}</p>
             {editIdx !== null && ticket[editIdx] && (
               <p className="qty-editando">
                 Editando · ahora lleva {fmtCant(ticket[editIdx].cantidad)} {modalProd.unidad_medida} = ${(ticket[editIdx].cantidad * ticket[editIdx].precio_venta).toFixed(2)}
